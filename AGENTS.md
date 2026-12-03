@@ -179,15 +179,22 @@ ansible-galaxy collection build --force
   job died in `pip install`. `moto[ssm,sts]` + `flask` + `flask-cors` is all
   `moto_server` needs here (proven for put/get/tags/STS through the server).
 - **The module has no unit tests on purpose.** Patching module args
-  portably across ansible-core 2.18–2.21 (`_ANSIBLE_ARGS` vs
+  portably across ansible-core 2.18–2.22 (`_ANSIBLE_ARGS` vs
   `patch_module_args`) isn't worth it; the integration target covers it
   end to end against moto.
 - **No ansible-core devel testing, on purpose** (owner, 2026-11-01): CI
-  tests the stable releases in its matrix only. The last devel sanity run (in
-  a venv, aws run 41352740327) flagged `missing-gplv3-license` on both MIT
-  plugins, which 2.18–2.21 don't, so check for it when a newer stable joins
-  the matrix.
+  tests the stable releases in its matrix only. ansible-test reads one
+  ignore file per ansible-core version (`tests/sanity/ignore-X.Y.txt`), and
+  each stable's file holds the same two `missing-gplv3-license` entries, as
+  the plugins are MIT. The last devel sanity run (in a venv, aws run
+  41352740327) failed on just those two findings: devel was 2.23.0.dev0 and
+  read 0 lines from `ignore-2.23.txt`, which doesn't exist, while each stable
+  read its 2. So a stable joining the matrix needs its own file, a copy of
+  the previous one; `ignore-2.22.txt` has been there since the first PR.
 
 ## TODO
 
-- Nothing open.
+- README: "CI runs `ansible-test` sanity, units and integration on
+  ansible-core 2.18–2.21" becomes 2.18–2.22 in the next release PR.
+  stable-2.22 joined the matrix in a CI-only upkeep PR, which leaves the
+  README alone because it ships in the tarball.
