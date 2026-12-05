@@ -23,6 +23,8 @@
 #    schedule and manual runs don't count, nor do runs from forks.
 # Anything else fails closed: ::error:: lines and exit 1. --wait polls every 30 s while a run the
 # answer depends on is still queued or in progress, and fails if it is still going after that.
+# GitHub deletes workflow runs after the repository's Actions retention period (at most 90 days on
+# a public repository, since 2026-10-01), so a commit older than that fails here too.
 # Works with bash 3.2 (macOS) as well as the runner's bash.
 set -euo pipefail
 
@@ -147,7 +149,7 @@ check() {
   failures='' pending='' passed=''
   runs=$(list_runs) || fail "could not list the push runs on $branch for $sha"
   [ -n "$runs" ] ||
-    fail "no push run on $branch in $repo for $sha: only a commit whose CI ran on $branch can be published (pull_request, schedule and manual runs don't count); nothing published"
+    fail "no push run on $branch in $repo for $sha: only a commit whose CI ran on $branch can be published (pull_request, schedule and manual runs don't count, and GitHub deletes runs after the repository's Actions retention period, at most 90 days on a public repository); nothing published"
   while IFS=$'\t' read -r id wf name status conclusion; do
     [[ $id =~ $re_num ]] || fail "unexpected run id '$(clean "$id")'"
     jobs+=$(list_jobs "$id") || fail "could not list the jobs of run $id"

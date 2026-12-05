@@ -174,7 +174,15 @@ ansible-galaxy collection build --force
 - **A new required check must run on push to main**, or every release fails
   at the gate with "is not a job in any push run". So no PR-only workflow and
   no `paths:` filter for a workflow that holds a required check. A job that is
-  skipped on push, as `version-bump` is, is fine.
+  skipped on push, as `version-bump` is, is fine. The gate reads today's
+  rules, so add a check to the ruleset only once main's latest push run has
+  that job; until the next merge, weekly and manual runs fail otherwise.
+- **Main's push run is deleted after 90 days.** Since 2026-10-01 GitHub's
+  Actions retention covers workflow runs and checks too, and 90 days is the
+  most a public repository can keep (this one is set to 90). So about 90 days
+  after the last merge, the weekly run's gate fails every week with "no push
+  run on main" until something merges. Nothing is published, which is
+  correct, but the run is red. Any merge to main gives the gate a fresh run.
 - **CI-only PRs don't touch `README.md` or `CHANGELOG.md`.** Both ship in the
   tarball, so `version-bump` would demand a release for them. The release
   gate went in that way: `.github/` and `AGENTS.md` only, no release.
