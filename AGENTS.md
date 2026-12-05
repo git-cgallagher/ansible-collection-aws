@@ -65,7 +65,8 @@ the scenario doesn't repeat them.
 - **Every CI job sets `timeout-minutes`** (2026-11-01): GitHub's default is 6
   hours, and a stalled install or image pull would hold the runner that long.
   15 minutes per job (30 for `molecule`), several times their slowest green run
-  (2.9 min). A new job needs one too.
+  (2.9 min). A new job needs one too. `release.yml`'s `gate` job has 30: it
+  takes seconds, but may wait up to 20 minutes for main's CI (below).
 - A shared role/credential option is declared in **four** places that must
   agree: the `aws_role` doc fragment, `sts.ROLE_OPTIONS`,
   `sts.role_argument_spec()` (a unit test checks these two match) and
@@ -95,6 +96,27 @@ the scenario doesn't repeat them.
   green `ansible-test` run on main, `release.yml` publishes to Galaxy and
   tags `v<version>`. `GALAXY_API_KEY` lives in the main-only `galaxy`
   environment. **Merge one PR at a time** and let its release run finish.
+- **Only a commit that passed CI on main is published** (release gate,
+  2026-12-04). Every `release.yml` run, whatever its trigger, starts with the
+  `gate` job, which runs `.github/ci/ci-green.sh` before anything is checked
+  out:
+  1. It fixes one commit: the CI run's `head_sha` after `ansible-test`, or
+     main's head, resolved once, for the weekly and manual runs. Those take no
+     SHA, so no caller picks the commit.
+  2. It requires that commit on main (`compare/<sha>...main` is `identical` or
+     `ahead`).
+  3. Every check main's rulesets require (all 16 are `ansible-test` jobs) must
+     be a job in that commit's **push** run on main in this repository. Each
+     such job must be success, or skipped (`version-bump` runs on pull
+     requests only), and the run must have concluded success.
+
+  Any error, missing run or red run fails the job with the reason as an
+  `::error::`, and nothing is published. The `release` job then checks out,
+  publishes and tags exactly the commit the gate printed, and checks the
+  checkout against it. The gate job has no environment or secret. Its token
+  is `contents: read` plus `actions: read` (to list the runs); the release
+  job's is unchanged. `.github/ci/ci-green-test.sh` tests the gate offline,
+  and CI's `lint` job runs it.
 
 ## Commands
 
@@ -128,10 +150,34 @@ export RUNTIME_IMAGE=$(sed -n 's/^  RUNTIME_IMAGE: //p' .github/workflows/ansibl
 
 # build the tarball
 ansible-galaxy collection build --force
+
+# the release gate (release.yml's gate job). Offline tests, with a fake gh (needs jq):
+.github/ci/ci-green-test.sh
+# live and read-only, with your gh login: prints the commit a weekly or manual
+# run would publish, or fails with the reason
+.github/ci/ci-green.sh --repo git-cgallagher/ansible-collection-aws --ref refs/heads/main --event schedule
+# what the run after CI does for a given commit
+.github/ci/ci-green.sh --repo git-cgallagher/ansible-collection-aws --ref refs/heads/main \
+  --event workflow_run --sha <40-character sha> --run-event push --run-head-branch main \
+  --run-head-repo git-cgallagher/ansible-collection-aws --run-conclusion success
 ```
 
 ## ⚠️ Gotchas
 
+- **The release gate counts only push runs on main.** A pull request's CI
+  doesn't count. A PR head that came in by merge commit is on main, but its
+  only runs are pull_request runs, so the gate refuses it; the merge commit's
+  own push run is what counts. Manual runs publish main's head only, and a
+  manual run started on any other branch fails at the gate. When a weekly or
+  manual run finds main's CI still running, the gate waits up to 20 minutes,
+  then fails; the release run after that CI run publishes it.
+- **A new required check must run on push to main**, or every release fails
+  at the gate with "is not a job in any push run". So no PR-only workflow and
+  no `paths:` filter for a workflow that holds a required check. A job that is
+  skipped on push, as `version-bump` is, is fine.
+- **CI-only PRs don't touch `README.md` or `CHANGELOG.md`.** Both ship in the
+  tarball, so `version-bump` would demand a release for them. The release
+  gate went in that way: `.github/` and `AGENTS.md` only, no release.
 - **Each `runtime.sh` call is a fresh container**, and Molecule keeps a
   scenario's state (its instance config) under `~/.ansible/tmp` inside it. So
   `molecule create`, then a separate `molecule prepare` call, finds no
