@@ -98,8 +98,8 @@ the scenario doesn't repeat them.
   environment. **Merge one PR at a time** and let its release run finish.
 - **Only a commit that passed CI on main is published** (release gate,
   2026-12-04). Every `release.yml` run, whatever its trigger, starts with the
-  `gate` job, which runs `.github/ci/ci-green.sh` before anything is checked
-  out:
+  `gate` job, which runs `.github/ci/ci-green.sh` before the release job checks
+  anything out:
   1. It fixes one commit: the CI run's `head_sha` after `ansible-test`, or
      main's head, resolved once, for the weekly and manual runs. Those take no
      SHA, so no caller picks the commit.
@@ -115,8 +115,14 @@ the scenario doesn't repeat them.
   publishes and tags exactly the commit the gate printed, and checks the
   checkout against it. The gate job has no environment or secret. Its token
   is `contents: read` plus `actions: read` (to list the runs); the release
-  job's is unchanged. `.github/ci/ci-green-test.sh` tests the gate offline,
-  and CI's `lint` job runs it.
+  job's is unchanged. The gate script comes from the same commit as the
+  running workflow file (`github.sha`), never from the CI run's `head_sha`
+  once main has moved on. After a merge, and on every weekly or manual run
+  from main, that is main's head, which is also the commit the gate judges.
+  `.github/ci/ci-green-test.sh` tests the gate offline, including the exact
+  command line the gate step passes on each trigger (`step_args` in the
+  suite: change it whenever that step's flags change), and CI's `lint` job
+  runs it.
 
 ## Commands
 
@@ -183,6 +189,19 @@ ansible-galaxy collection build --force
   after the last merge, the weekly run's gate fails every week with "no push
   run on main" until something merges. Nothing is published, which is
   correct, but the run is red. Any merge to main gives the gate a fresh run.
+- **A required check whose job was skipped on the push run counts as
+  passing.** That is GitHub's own rule for required checks: a job skipped by
+  its `if:` reports success. `version-bump` is skipped on push by design. So
+  a merged change that skips required jobs on push passes the gate too. Like
+  any merged change that weakens CI, catching it is code review's job, not
+  the gate's.
+- **While the gate waits, a third release trigger cancels the pending run.**
+  A release run holds the `galaxy-release` concurrency group from start to
+  finish, and the gate's wait (up to 20 minutes, `--wait 1200`) makes that
+  window longer. GitHub keeps one pending run per group (the default
+  `queue: single`), so a third trigger in that window cancels the pending run
+  and takes its place. Nothing wrong is published, and the next run heals it:
+  the run that took its place, or the weekly one, publishes main's head.
 - **CI-only PRs don't touch `README.md` or `CHANGELOG.md`.** Both ship in the
   tarball, so `version-bump` would demand a release for them. The release
   gate went in that way: `.github/` and `AGENTS.md` only, no release.

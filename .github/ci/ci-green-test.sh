@@ -4,8 +4,9 @@
 # after any change to the gate:   .github/ci/ci-green-test.sh
 # Covers what no real commit can show on demand: API errors, CI still running (with and without
 # --wait), a required job failed inside a green run, a fork's run, no required checks, a value
-# that tries to start a new log line. The live, read-only cases are in AGENTS.md (Commands).
-# Needs bash and jq.
+# that tries to start a new log line, and the gate called exactly as release.yml's gate step
+# calls it on each trigger (step_args, below). The live, read-only cases are in AGENTS.md
+# (Commands). Needs bash and jq.
 set -eo pipefail
 
 gate=$(cd "$(dirname "$0")" && pwd)/ci-green.sh
@@ -91,12 +92,13 @@ green() {
 
 failed=0
 # expect NAME EXIT TEXT DIR FAKE_GH_FAIL ARGS...: the gate exits EXIT, says TEXT on stderr, and
-# prints the SHA on stdout exactly when it passes.
+# prints the SHA on stdout exactly when it passes. Each case gets its own step summary: on the
+# runner, the lint step's GITHUB_STEP_SUMMARY would otherwise show every passing case's report.
 expect() {
   local name=$1 want=$2 text=$3 dir=$4 apifail=$5 out rc=0
   shift 5
   out=$(FAKE_GH_DIR=$dir FAKE_GH_FAIL=$apifail PATH="$tmp/bin:$PATH" CI_GREEN_POLL_SECONDS=1 \
-    "$gate" "$@" 2> "$dir/stderr") || rc=$?
+    GITHUB_STEP_SUMMARY=$dir/summary "$gate" "$@" 2> "$dir/stderr") || rc=$?
   if [ "$rc" = "$want" ] && grep -qF -- "$text" "$dir/stderr" &&
     { { [ "$want" = 0 ] && [ "$out" = "$sha" ]; } || { [ "$want" != 0 ] && [ -z "$out" ]; }; }; then
     echo "ok - $name"
@@ -120,8 +122,8 @@ expect "schedule publishes main's head" 0 "commit to publish: $sha (schedule)" "
 
 d=$(green api-down)
 expect "API down: three tries, then fail" 1 "could not read main's head" "$d" 1 "${weekly[@]}"
-tries=$(grep -c . "$d/calls.log")
-[ "$tries" = 3 ] || { echo "not ok - API down: $tries tries, not 3"; failed=1; }
+tries=$(grep -c . "$d/calls.log" 2> /dev/null || true)
+[ "$tries" = 3 ] || { echo "not ok - API down: ${tries:-0} tries, not 3"; failed=1; }
 
 d=$(green running)
 echo "{\"workflow_runs\":[$(run 11 1 ci in_progress null)]}" > "$d/runs.json"
@@ -202,5 +204,64 @@ expect "a value can't start a new log line" 1 "head repository is 'o/r?::warning
   --repo "$repo" --ref refs/heads/main --event workflow_run --sha "$sha" --run-event push \
   --run-head-branch main --run-head-repo "o/r
 ::warning::x" --run-conclusion success
+
+# release.yml's gate step calls the gate the same way on every trigger: --wait, then --sha and
+# the four --run-* flags from github.event.workflow_run, which is empty outside workflow_run, so
+# the weekly and manual runs pass all five with empty values. Any --wait longer than the polls
+# below does here. If the step's flags change, change step_args with them.
+# step_args EVENT [SHA RUN_EVENT RUN_BRANCH RUN_REPO RUN_CONCLUSION]: sets args to that call.
+step_args() {
+  args=(--repo "$repo" --ref refs/heads/main --event "$1" --wait 1200 --sha "${2:-}"
+    --run-event "${3:-}" --run-head-branch "${4:-}" --run-head-repo "${5:-}" --run-conclusion "${6:-}")
+}
+
+step_args schedule
+d=$(green step-schedule)
+expect "gate step, schedule: publishes main's head" 0 "commit to publish: $sha (schedule)" "$d" 0 "${args[@]}"
+
+step_args workflow_dispatch
+d=$(green step-dispatch)
+expect "gate step, workflow_dispatch: publishes main's head" 0 "commit to publish: $sha (workflow_dispatch)" \
+  "$d" 0 "${args[@]}"
+
+step_args workflow_run "$sha" push main "$repo" success
+d=$(green step-after-ci)
+expect "gate step, workflow_run: publishes the CI run's commit" 0 "passed CI on main: all 3 required checks" \
+  "$d" 0 "${args[@]}"
+
+# schedule and workflow_dispatch take the same path through the gate; schedule stands for both.
+step_args schedule
+d=$(green step-schedule-red)
+echo "{\"workflow_runs\":[$(run 11 1 ci completed failure)]}" > "$d/runs.json"
+echo "{\"jobs\":[$(job lint completed success),$(job version-bump completed skipped),$(job 'test (a)' completed failure)]}" > "$d/jobs-11.json"
+expect "gate step, schedule: main's CI is red" 1 "required check 'test (a)' concluded failure" "$d" 0 \
+  "${args[@]}"
+
+# Main's CI is still running for two looks, then green: the gate keeps waiting, then passes,
+# and reads main's head only once.
+step_args schedule
+d=$(green step-schedule-running)
+for n in 1 2; do
+  echo "{\"workflow_runs\":[$(run 11 1 ci in_progress null)]}" > "$d/runs-$n.json"
+  echo "{\"jobs\":[$(job lint completed success),$(job 'test (a)' in_progress null)]}" > "$d/jobs-11-$n.json"
+done
+expect "gate step, schedule: waits while main's CI runs, then publishes" 0 "waiting 1s for:" "$d" 0 \
+  "${args[@]}"
+# Neither file exists if the gate stopped before its first API call.
+looks=$(cat "$d/runs-count" 2> /dev/null || echo 0)
+heads=$(grep -c 'git/ref/heads/main' "$d/calls.log" 2> /dev/null || true)
+if [ "$looks" != 3 ] || [ "${heads:-0}" != 1 ]; then
+  echo "not ok - gate step, waiting: $looks looks at the runs (want 3), main's head read ${heads:-0} times (want 1)"
+  failed=1
+fi
+
+# After CI, the run that triggered the release is green, but another workflow holding a required
+# check (lab here) is red, as one can be in a repository whose required checks span workflows.
+step_args workflow_run "$sha" push main "$repo" success
+d=$(green step-after-ci-red)
+echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"},
+  {"context":"version-bump"},{"context":"test (a)"},{"context":"lab"}]}}]' > "$d/rules.json"
+expect "gate step, workflow_run: another workflow holding a required check is red" 1 \
+  "required check 'lab' concluded failure" "$d" 0 "${args[@]}"
 
 exit "$failed"

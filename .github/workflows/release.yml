@@ -35,11 +35,11 @@ concurrency:
 # install or image pull would hold the runner that long. Each limit is several
 # times the job's slowest green run (2026-11-01).
 jobs:
-  # Before anything is checked out or published: no environment, no secret, a
-  # read-only token. The release job starts only if this passes. It fails, with
-  # the reason as an error, when the commit isn't on main or any workflow that
-  # holds a check main's rulesets require has no successful push run on main
-  # for it (pull_request runs don't count).
+  # Runs before the release job checks out or publishes anything: no
+  # environment, no secret, a read-only token. The release job starts only if
+  # this passes. It fails, with the reason as an error, when the commit isn't on
+  # main or any workflow that holds a check main's rulesets require has no
+  # successful push run on main for it (pull_request runs don't count).
   gate:
     # After CI: only for a green run triggered by a push to main (a merge).
     if: >-
@@ -55,8 +55,10 @@ jobs:
     outputs:
       sha: ${{ steps.gate.outputs.sha }}
     steps:
-      # The gate script from this workflow's own commit (main's head), never
-      # from the commit it is about to judge.
+      # The gate script comes from the same commit as this workflow file
+      # (github.sha), never from the CI run's head_sha once main has moved on.
+      # After a merge, and on every weekly or manual run from main, github.sha
+      # is main's head, which is also the commit the gate judges.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -85,7 +87,7 @@ jobs:
     environment: galaxy
     steps:
       # Exactly the commit the gate passed. In a workflow_run job GITHUB_SHA is
-      # main's latest commit, not the CI run's, so nothing here falls back to it.
+      # main's latest commit, not always the CI run's, so nothing falls back to it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ needs.gate.outputs.sha }}
